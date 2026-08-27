@@ -3,7 +3,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { jwt, sign } from "hono/jwt";
 import type { JwtVariables } from "hono/jwt";
-import prisma from "./prisma.js";
+import prisma, { Prisma } from "./prisma.js";
 import bcrypt from "bcrypt";
 
 // Specify the variable types to infer the `c.get('jwtPayload')`:
@@ -44,10 +44,15 @@ app.post("/user/create", async (c) => {
     name: string;
     loginName: string;
     password: string;
-    teamId: number;
   }>();
   const password = await bcrypt.hash(body.password, 10);
-  await prisma.user.create({ data: { ...body, password } });
+  await prisma.user.create({
+    data: {
+      name: body.name,
+      loginName: body.loginName,
+      password,
+    },
+  });
 
   return c.text("ok");
 });
@@ -57,14 +62,13 @@ app.post("/user/edit", async (c) => {
     id: number;
     name: string;
     password: string;
-    teamId: number;
   }>();
   const password = await bcrypt.hash(body.password, 10);
   await prisma.user.update({
     where: {
       id: body.id,
     },
-    data: { ...body, password },
+    data: { name: body.name, password },
   });
 
   return c.text("ok");
@@ -77,7 +81,12 @@ app.post("/user", async (c) => {
   const u = await prisma.user.findFirst({
     where: { id: userId },
     include: {
-      team: true,
+      memberships: {
+        include: {
+          team: true,
+          role: true,
+        },
+      },
     },
   });
 
@@ -112,17 +121,21 @@ app.post("/team/invite", async (c) => {
   const body = await c.req.json<{
     userId: number;
     teamId: number;
+    roleId: number;
   }>();
   const team = await prisma.team.findUnique({ where: { id: body.teamId } });
   if (!team) return c.text("team not found", 404);
 
   const user = await prisma.user.findUnique({ where: { id: body.userId } });
   if (!user) return c.text("user not found", 404);
-  await prisma.user.update({
-    where: { id: body.userId },
-    data: {
-      teamId: body.teamId,
-    },
+
+  const role = await prisma.role.findUnique({ where: { id: body.roleId } });
+  if (!role) return c.text("role not found", 404);
+
+  await prisma.teamMembership.upsert({
+    where: { userId_teamId: { userId: body.userId, teamId: body.teamId } },
+    create: { userId: body.userId, teamId: body.teamId, roleId: body.roleId },
+    update: { roleId: body.roleId },
   });
 
   return c.text("ok");
