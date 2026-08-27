@@ -93,26 +93,100 @@ app.post("/user", async (c) => {
   return c.json(u);
 });
 
-app.post("/team/create", async (c) => {
-  const body = await c.req.json<{
-    teamName: string;
-  }>();
-  await prisma.team.create({ data: body });
+async function getMembershipRoleKey(userId: number, teamId: number) {
+  const membership = await prisma.teamMembership.findUnique({
+    where: { userId_teamId: { userId, teamId } },
+    include: { role: true },
+  });
+  return membership?.role.roleKey ?? null;
+}
 
-  return c.text("ok");
+app.post("/team/create", async (c) => {
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+  const body = await c.req.json<{ teamName: string }>();
+
+  const ownerRole = await prisma.role.findUnique({ where: { roleKey: "owner" } });
+  if (!ownerRole) return c.text("owner role not found, run seed first", 500);
+
+  const team = await prisma.$transaction(async (tx) => {
+    const created = await tx.team.create({ data: { teamName: body.teamName } });
+    await tx.teamMembership.create({
+      data: { userId, teamId: created.id, roleId: ownerRole.id },
+    });
+    return created;
+  });
+
+  return c.json(team);
+});
+
+app.get("/team/list", async (c) => {
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+
+  const memberships = await prisma.teamMembership.findMany({
+    where: { userId },
+    include: { team: true, role: true },
+  });
+
+  return c.json(memberships);
+});
+
+app.get("/team/:id", async (c) => {
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+  const teamId = Number(c.req.param("id"));
+
+  if (!Number.isInteger(teamId)) return c.text("invalid team id", 400);
+
+  const membership = await prisma.teamMembership.findUnique({
+    where: { userId_teamId: { userId, teamId } },
+  });
+  if (!membership) return c.text("no permission", 403);
+
+  const team = await prisma.team.findUnique({
+    where: { id: teamId },
+    include: {
+      members: {
+        include: {
+          user: { select: { id: true, name: true, loginName: true } },
+          role: true,
+        },
+      },
+    },
+  });
+  if (!team) return c.text("team not found", 404);
+
+  return c.json(team);
 });
 
 app.post("/team/edit", async (c) => {
-  const body = await c.req.json<{
-    id: number;
-    teamName: string;
-  }>();
-  await prisma.team.update({
-    where: {
-      id: body.id,
-    },
-    data: { ...body },
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+  const body = await c.req.json<{ id: number; teamName: string }>();
+
+  const roleKey = await getMembershipRoleKey(userId, body.id);
+  if (!roleKey || (roleKey !== "owner" && roleKey !== "admin")) {
+    return c.text("no permission", 403);
+  }
+
+  const team = await prisma.team.update({
+    where: { id: body.id },
+    data: { teamName: body.teamName },
   });
+
+  return c.json(team);
+});
+
+app.post("/team/delete", async (c) => {
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+  const body = await c.req.json<{ id: number }>();
+
+  const roleKey = await getMembershipRoleKey(userId, body.id);
+  if (roleKey !== "owner") return c.text("no permission", 403);
+
+  await prisma.team.delete({ where: { id: body.id } });
 
   return c.text("ok");
 });
@@ -126,14 +200,17 @@ app.post("/team/invite", async (c) => {
     roleId: number;
   }>();
 
-  // 校验邀请者是该团队的队长
+  // 校验邀请者是该团队的 owner/admin
   const membership = await prisma.teamMembership.findUnique({
     where: {
       userId_teamId: { userId: inviterId, teamId: body.teamId },
     },
     include: { role: true },
   });
-  if (!membership || membership.role.roleKey !== "leader") {
+  if (
+    !membership ||
+    (membership.role.roleKey !== "owner" && membership.role.roleKey !== "admin")
+  ) {
     return c.text("no permission", 403);
   }
 
