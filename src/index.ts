@@ -118,13 +118,24 @@ app.post("/team/edit", async (c) => {
 });
 
 app.post("/team/invite", async (c) => {
+  const payload = c.get("jwtPayload");
+  const inviterId = Number(payload.sub);
   const body = await c.req.json<{
     userId: number;
     teamId: number;
     roleId: number;
   }>();
-  const team = await prisma.team.findUnique({ where: { id: body.teamId } });
-  if (!team) return c.text("team not found", 404);
+
+  // 校验邀请者是该团队的队长
+  const membership = await prisma.teamMembership.findUnique({
+    where: {
+      userId_teamId: { userId: inviterId, teamId: body.teamId },
+    },
+    include: { role: true },
+  });
+  if (!membership || membership.role.roleKey !== "leader") {
+    return c.text("no permission", 403);
+  }
 
   const user = await prisma.user.findUnique({ where: { id: body.userId } });
   if (!user) return c.text("user not found", 404);
@@ -132,10 +143,96 @@ app.post("/team/invite", async (c) => {
   const role = await prisma.role.findUnique({ where: { id: body.roleId } });
   if (!role) return c.text("role not found", 404);
 
-  await prisma.teamMembership.upsert({
+  // 校验用户是否已在队里
+  const existing = await prisma.teamMembership.findUnique({
     where: { userId_teamId: { userId: body.userId, teamId: body.teamId } },
-    create: { userId: body.userId, teamId: body.teamId, roleId: body.roleId },
-    update: { roleId: body.roleId },
+  });
+  if (existing) return c.text("already in team", 400);
+
+  // 创建邀请（已拒绝过的再次邀请会重置为 PENDING）
+  await prisma.invitation.upsert({
+    where: {
+      teamId_inviteeId: { teamId: body.teamId, inviteeId: body.userId },
+    },
+    create: {
+      teamId: body.teamId,
+      inviterId,
+      inviteeId: body.userId,
+      roleId: body.roleId,
+    },
+    update: {
+      inviterId,
+      roleId: body.roleId,
+      status: "PENDING",
+    },
+  });
+
+  return c.text("ok");
+});
+
+app.get("/team/invite", async (c) => {
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+
+  const invitations = await prisma.invitation.findMany({
+    where: { inviteeId: userId, status: "PENDING" },
+    include: {
+      team: true,
+      inviter: true,
+      role: true,
+    },
+  });
+
+  return c.json(invitations);
+});
+
+app.post("/team/invite/accept", async (c) => {
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+  const body = await c.req.json<{ invitationId: number }>();
+
+  const invitation = await prisma.invitation.findUnique({
+    where: { id: body.invitationId },
+  });
+
+  if (!invitation || invitation.inviteeId !== userId || invitation.status !== "PENDING") {
+    return c.text("invitation not found", 404);
+  }
+
+  // 事务：入队 + 更新邀请状态，保证原子性
+  await prisma.$transaction(async (tx) => {
+    await tx.teamMembership.create({
+      data: {
+        userId,
+        teamId: invitation.teamId,
+        roleId: invitation.roleId,
+      },
+    });
+    await tx.invitation.update({
+      where: { id: invitation.id },
+      data: { status: "ACCEPTED" },
+    });
+  });
+
+  return c.text("ok");
+});
+
+app.post("/team/invite/reject", async (c) => {
+  const payload = c.get("jwtPayload");
+  const userId = Number(payload.sub);
+  const body = await c.req.json<{ invitationId: number }>();
+
+  const invitation = await prisma.invitation.findUnique({
+    where: { id: body.invitationId },
+  });
+
+  if (!invitation || invitation.inviteeId !== userId || invitation.status !== "PENDING") {
+    return c.text("invitation not found", 404);
+  }
+
+  await prisma.invitation.update({
+    where: { id: invitation.id },
+    data: { status: "REJECTED" },
   });
 
   return c.text("ok");
