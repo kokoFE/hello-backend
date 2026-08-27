@@ -1,0 +1,60 @@
+{
+	"visible": true,
+	"type": "business",
+	"en": "IntegralXiaolu",
+	"name": "小鹿积分",
+	"icon": "https://bosscdn.whale-plus.com/pro/20260630/20260630094835xiaolu_icon.png?path=0,12990,12992",
+	"hoverIcon": "https://bosscdn.whale-plus.com/pro/20260630/20260630094839xiaolu_icon_01.png?path=0,12990,12993",
+	"schema": {
+		"type": "object",
+		"properties": {
+			"basicAttribute": {
+				"type": "object",
+				"x-decorator": "Card",
+				"x-decorator-props": {
+					"title": "基础属性",
+					"className": "mb-10"
+				},
+				"properties": {
+					"ruleTitle": {
+						"type": "string",
+						"title": "规则标题",
+						"x-index": 2,
+						"x-decorator": "FormItem",
+						"x-decorator-props": {
+							"labelCol": 6,
+							"wrapperCol": 18
+						},
+						"x-component": "Input",
+						"x-component-props": {
+							"placeholder": "请输入规则标题"
+						}
+					},
+					"ruleContent": {
+						"type": "string",
+						"title": "规则内容",
+						"x-index": 3,
+						"x-decorator": "FormItem",
+						"x-decorator-props": {
+							"labelCol": 6,
+							"wrapperCol": 18
+						},
+						"x-component": "Input.TextArea",
+						"x-component-props": {
+							"placeholder": "请输入规则内容，支持简单的markdown语法"
+						}
+					}
+				}
+			}
+		}
+	},
+	"data": {
+		"basicAttribute": {
+			"pathUrl": "",
+			"ruleTitle": "积分兑换规则",
+			"ruleContent": "1. 礼遇甄选商城可支持使用礼遇分进行权益兑换。各档兑换礼品(包含商品、礼券、服务权益)及兑换标准、兑换规则均以实时兑换标示价值为准；\n2. 市场推广活动及礼遇甄选商城均由小鹿中医的第三方供应商平台提供，我们将监督供应商为您提供良好的兑换体验；\n3. 请确认兑换信息准确，兑换地址、手机号码下单后无法修改；\n4. 如兑换实物,请您收到快递后第一时间进行拆包检查；\n5. 如遇缺货，供应商将与您协商提供同等价值的兑换物；\n6. 如有问题,请拨打供应商客服电话400-099-3363进行咨询。"
+		}
+	},
+	"orderType": null,
+	"sort": null
+}
