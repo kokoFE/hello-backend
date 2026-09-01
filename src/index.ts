@@ -1,9 +1,9 @@
 import "dotenv/config";
 import { serve } from "@hono/node-server";
-import { Hono } from "hono";
+import { type Context, Hono, type Next } from "hono";
 import { jwt, sign } from "hono/jwt";
 import type { JwtVariables } from "hono/jwt";
-import prisma, { Prisma } from "./prisma.js";
+import prisma from "./prisma.js";
 import { ROLE_RANK } from "./const.js";
 import bcrypt from "bcrypt";
 
@@ -11,6 +11,17 @@ import bcrypt from "bcrypt";
 type Variables = JwtVariables<{ sub: string }>;
 
 const JWT_SECRET = process.env.JWT_SECRET!;
+
+const requireRole = (...allowed: string[])  => async (c: Context<{Variables: Variables}>, next: Next) => {
+  const operatorId = Number(c.get("jwtPayload").sub);
+  const teamId = Number(c.req.param("teamId"));
+  const member = await getMemberRole(operatorId, teamId);
+
+  if (!member || !allowed.includes(member.roleKey)) {
+    return c.text("no permission", 403);
+  }
+  await next();
+}
 
 const app = new Hono<{ Variables: Variables }>();
 app.get("/", (c) => c.text("Hello Node.js!"));
@@ -38,8 +49,6 @@ app.post("/user/login", async (c) => {
   return c.text("no auth", 401);
 });
 
-app.use("*", jwt({ secret: JWT_SECRET, alg: "HS256" }));
-
 app.post("/user/create", async (c) => {
   const body = await c.req.json<{
     name: string;
@@ -57,6 +66,8 @@ app.post("/user/create", async (c) => {
 
   return c.text("ok");
 });
+
+app.use("*", jwt({ secret: JWT_SECRET, alg: "HS256" }));
 
 app.post("/user/edit", async (c) => {
   const body = await c.req.json<{
@@ -139,10 +150,10 @@ app.get("/team/list", async (c) => {
   return c.json(memberships);
 });
 
-app.get("/team/:id", async (c) => {
+app.get("/team/:teamId", async (c) => {
   const payload = c.get("jwtPayload");
   const userId = Number(payload.sub);
-  const teamId = Number(c.req.param("id"));
+  const teamId = Number(c.req.param("teamId"));
 
   if (!Number.isInteger(teamId)) return c.text("invalid team id", 400);
 
@@ -167,62 +178,36 @@ app.get("/team/:id", async (c) => {
   return c.json(team);
 });
 
-app.post("/team/edit", async (c) => {
+app.post("/team/:teamId/edit", requireRole("owner", "admin"), async (c) => {
   const payload = c.get("jwtPayload");
-  const userId = Number(payload.sub);
-  const body = await c.req.json<{ id: number; teamName: string }>();
-
-  const member = await getMemberRole(userId, body.id);
-  if (
-    !member?.roleKey ||
-    (member?.roleKey !== "owner" && member?.roleKey !== "admin")
-  ) {
-    return c.text("no permission", 403);
-  }
+  const operatorId = Number(payload.sub);
+  const body = await c.req.json<{ teamName: string }>();
+  const teamId = Number(c.req.param("teamId"))
 
   const team = await prisma.team.update({
-    where: { id: body.id },
+    where: { id: teamId },
     data: { teamName: body.teamName },
   });
 
   return c.json(team);
 });
 
-app.post("/team/delete", async (c) => {
-  const payload = c.get("jwtPayload");
-  const userId = Number(payload.sub);
-  const body = await c.req.json<{ id: number }>();
+app.post("/team/:teamId/delete", requireRole("owner"), async (c) => {
+  const teamId = Number(c.req.param("teamId"))
 
-  const member = await getMemberRole(userId, body.id);
-  if (member?.roleKey !== "owner") return c.text("no permission", 403);
-
-  await prisma.team.delete({ where: { id: body.id } });
+  await prisma.team.delete({ where: { id: teamId } });
 
   return c.text("ok");
 });
 
-app.post("/team/invite", async (c) => {
+app.post("/team/:teamId/invite", requireRole("owner", "admin"), async (c) => {
   const payload = c.get("jwtPayload");
+  const teamId = Number(c.req.param("teamId"))
   const inviterId = Number(payload.sub);
   const body = await c.req.json<{
     userId: number;
-    teamId: number;
     roleId: number;
   }>();
-
-  // 校验邀请者是该团队的 owner/admin
-  const membership = await prisma.teamMembership.findUnique({
-    where: {
-      userId_teamId: { userId: inviterId, teamId: body.teamId },
-    },
-    include: { role: true },
-  });
-  if (
-    !membership ||
-    (membership.role.roleKey !== "owner" && membership.role.roleKey !== "admin")
-  ) {
-    return c.text("no permission", 403);
-  }
 
   const user = await prisma.user.findUnique({ where: { id: body.userId } });
   if (!user) return c.text("user not found", 404);
@@ -232,17 +217,17 @@ app.post("/team/invite", async (c) => {
 
   // 校验用户是否已在队里
   const existing = await prisma.teamMembership.findUnique({
-    where: { userId_teamId: { userId: body.userId, teamId: body.teamId } },
+    where: { userId_teamId: { userId: body.userId, teamId } },
   });
   if (existing) return c.text("already in team", 400);
 
   // 创建邀请（已拒绝过的再次邀请会重置为 PENDING）
   await prisma.invitation.upsert({
     where: {
-      teamId_inviteeId: { teamId: body.teamId, inviteeId: body.userId },
+      teamId_inviteeId: { teamId, inviteeId: body.userId },
     },
     create: {
-      teamId: body.teamId,
+      teamId,
       inviterId,
       inviteeId: body.userId,
       roleId: body.roleId,
@@ -333,23 +318,21 @@ app.post("/team/invite/reject", async (c) => {
   return c.text("ok");
 });
 
-app.post("/team/member/remove", async (c) => {
+app.post("/team/:teamId/member/remove", requireRole("owner", "admin"), async (c) => {
   const operatorId = Number(c.get("jwtPayload").sub);
-  const { userId: targetUserId, teamId } = await c.req.json<{
-    userId: number; teamId: number;
+  const teamId = Number(c.req.param("teamId"))
+  const { userId: targetUserId } = await c.req.json<{
+    userId: number;
   }>();
 
   const operator = await getMemberRole(operatorId, teamId);
-  if (!operator) return c.text("no permission", 403);
-  if (operator.roleKey !== "owner" && operator.roleKey !== "admin")
-    return c.text("no permission", 403);
 
   if (operatorId === targetUserId) return c.text("cannot remove self", 400);
 
   const target = await getMemberRole(targetUserId, teamId);
   if (!target) return c.text("member not in team", 400);
 
-  if (operator.rank <= target.rank) return c.text("no permission", 403);
+  if (operator!.rank <= target.rank) return c.text("no permission", 403);
 
   await prisma.teamMembership.delete({
     where: { userId_teamId: { userId: targetUserId, teamId } },
@@ -358,27 +341,25 @@ app.post("/team/member/remove", async (c) => {
   return c.text("ok");
 });
 
-app.post("/team/member/role", async (c) => {
+app.post("/team/:teamId/member/role", requireRole("owner", "admin"), async (c) => {
   const operatorId = Number(c.get("jwtPayload").sub);
-  const { userId: targetUserId, teamId, roleId } = await c.req.json<{
-    userId: number; teamId: number; roleId: number;
+  const teamId = Number(c.req.param("teamId"))
+  const { userId: targetUserId, roleId } = await c.req.json<{
+    userId: number; roleId: number;
   }>();
 
   const operator = await getMemberRole(operatorId, teamId);
-  if (!operator) return c.text("no permission", 403);
-  if (operator.roleKey !== "owner" && operator.roleKey !== "admin")
-    return c.text("no permission", 403);
 
   if (operatorId === targetUserId) return c.text("cannot change self role", 400);
 
   const target = await getMemberRole(targetUserId, teamId);
   if (!target) return c.text("member not in team", 400);
 
-  if (operator.rank <= target.rank) return c.text("no permission", 403);
+  if (operator!.rank <= target.rank) return c.text("no permission", 403);
 
   const newRole = await prisma.role.findUnique({ where: { id: roleId } });
   if (!newRole) return c.text("role not found", 404);
-  if (ROLE_RANK[newRole.roleKey] > operator.rank) return c.text("no permission", 403);
+  if (ROLE_RANK[newRole.roleKey] > operator!.rank) return c.text("no permission", 403);
 
   if (target.roleKey === "owner" && newRole.roleKey !== "owner") {
     const ownerCount = await prisma.teamMembership.count({
